@@ -1,0 +1,37 @@
+{
+  "name": "@taglet/web",
+  "version": "0.1.0",
+  "description": "Zero-DSL generative chat UI components (<option>, <action>, sandboxed <widget>) for React and Web.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./styles.css": "./src/taglet.css"
+  },
+  "files": [
+    "dist",
+    "src/taglet.css",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc --allowJs --jsx react-jsx --module esnext --moduleResolution bundler --target es2022 --outDir dist src/index.js src/core.js src/parser.js src/TagletProvider.jsx src/OptionCard.jsx src/ActionCard.jsx src/WidgetCard.jsx src/TagletBlocks.jsx",
+    "test": "node --test tests/*.test.js"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  }
+}

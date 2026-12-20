@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Taglet — Interactive Playground</title>
+    <link rel="stylesheet" href="../../packages/web/src/taglet.css" />
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+        background: #f5f3ee;
+        color: #262523;
+        transition: background-color 0.2s ease, color 0.2s ease;
+      }
+      body.dark {
+        background: #141415;
+        color: #eceae6;
+      }
+      .shell {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 28px 20px 60px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .topbar h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      .section-label {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--tl-host-muted);
+        margin: 4px 0 -8px;
+      }
+      .toggle {
+        border: 1px solid var(--tl-host-line);
+        background: var(--tl-host-surface);
+        color: var(--tl-host-ink);
+        border-radius: 999px;
+        padding: 6px 14px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .parser-box {
+        width: 100%;
+        min-height: 92px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        border: 1px solid var(--tl-host-line);
+        background: var(--tl-host-surface);
+        color: var(--tl-host-ink);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        box-sizing: border-box;
+        resize: vertical;
+      }
+      .log {
+        margin-top: 4px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        border: 1px solid var(--tl-host-line);
+        background: var(--tl-host-surface);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        color: var(--tl-host-muted);
+        white-space: pre-wrap;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell tl-root" id="root" data-theme="light">
+      <header class="topbar">
+        <h1>Taglet Playground</h1>
+        <button id="themeBtn" class="toggle" type="button">Switch to Dark</button>
+      </header>
+
+      <div class="section-label">L1 · Option Card (&lt;option&gt;)</div>
+      <section class="tl-option-card" id="optionCard">
+        <div class="tl-option-head">
+          <span>CHOICE</span>
+          <span id="optionStatus">Choose an option</span>
+        </div>
+        <div class="tl-option-q">Which rollout pace works best for the v0.2 release?</div>
+        <div class="tl-option-list" id="optionList">
+          <button type="button" class="tl-option-btn" data-choice="Canary 10% first">
+            <span class="tl-option-key">A</span><span>Canary 10% first</span>
+          </button>
+          <button type="button" class="tl-option-btn" data-choice="Gradual 50% over 48h">
+            <span class="tl-option-key">B</span><span>Gradual 50% over 48h</span>
+          </button>
+          <button type="button" class="tl-option-btn" data-choice="Ship to 100% immediately">
+            <span class="tl-option-key">C</span><span>Ship to 100% immediately</span>
+          </button>
+        </div>
+      </section>
+
+      <div class="section-label">L2 · Follow-up Pills &amp; Confirm Card (&lt;action&gt;)</div>
+      <div class="tl-prompt-row" id="prompts">
+        <button type="button" class="tl-prompt-pill" data-prompt="Compare the two plans">
+          <span class="tl-prompt-icon">↳</span><span>Compare the two plans</span>
+        </button>
+        <button type="button" class="tl-prompt-pill" data-prompt="Build a reading list">
+          <span class="tl-prompt-icon">↳</span><span>Build a reading list</span>
+        </button>
+      </div>
+
+      <div class="tl-action-card" id="confirmCard">
+        <div class="tl-action-main">
+          <div class="tl-action-text" id="confirmText">Schedule design review for Thursday 14:00</div>
+          <div class="tl-action-meta">
+            <span>2026-05-15 14:00</span>
+            <span class="tl-action-tag">Product</span>
+          </div>
+        </div>
+        <button type="button" class="tl-action-confirm" id="confirmBtn">Confirm</button>
+      </div>
+
+      <div class="section-label">L3 · Sandboxed Widget (&lt;widget&gt;)</div>
+      <section class="tl-widget-card">
+        <header class="tl-widget-head">
+          <strong>Weekly Focus &amp; Habit Tracker</strong>
+          <span class="tl-badge" id="statusBadge">Live</span>
+        </header>
+        <div class="tl-widget-body">
+          <iframe
+            id="widgetFrame"
+            class="tl-widget-frame"
+            sandbox="allow-scripts"
+            style="height: 260px; opacity: 1"
+          ></iframe>
+        </div>
+      </section>
+
+      <div class="section-label">Live Protocol Parser (parseMessage)</div>
+      <textarea class="parser-box" id="parserInput">Pick a direction:
+&lt;option&gt;{"question":"Focus area","choices":["Latency","Quality"]}&lt;/option&gt;
+&lt;action&gt;{"type":"prompt","title":"Show benchmarks"}&lt;/action&gt;
+&lt;widget title="Mini Counter"&gt;&lt;button&gt;+1&lt;/button&gt;&lt;/widget&gt;</textarea>
+      <div class="log" id="parserOutput"></div>
+
+      <div class="section-label">Bridge Event Log</div>
+      <div class="log" id="eventLog">Event log: interact with any card above…</div>
+    </main>
+
+    <script type="module">
+      import {
+        buildWidgetDocument,
+        createLocalStateStore,
+        parseMessage,
+        widgetRequest,
+      } from "../../packages/web/dist/core.js";
+
+      const store = createLocalStateStore(window.localStorage);
+      const rootEl = document.getElementById("root");
+      const frame = document.getElementById("widgetFrame");
+      const logEl = document.getElementById("eventLog");
+      const badge = document.getElementById("statusBadge");
+      const themeBtn = document.getElementById("themeBtn");
+      const parserInput = document.getElementById("parserInput");
+      const parserOutput = document.getElementById("parserOutput");
+      let dark = false;
+
+      function log(msg) {
+        logEl.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + logEl.textContent;
+      }
+
+      const sampleHtml = `
+        <div class="tl-stack">
+          <div class="tl-grid-2">
+            <div class="tl-card" style="background:var(--tl-tint-1);border-color:transparent">
+              <div class="tl-muted">Water</div>
+              <div id="cups" style="font-size:20px;font-weight:600;margin-top:2px">3 cups</div>
+            </div>
+            <div class="tl-card" style="background:var(--tl-tint-2);border-color:transparent">
+              <div class="tl-muted">Focus</div>
+              <div style="font-size:20px;font-weight:600;margin-top:2px">4.5 h</div>
+            </div>
+          </div>
+          <div class="tl-row">
+            <button type="button" id="addCup">+1 Cup</button>
+            <button type="button" id="copyBtn">Copy Summary</button>
+            <span class="tl-chip active">This Week</span>
+          </div>
+          <progress id="bar" value="37" max="100"></progress>
+          <button class="tl-btn" id="sendBtn">Send progress to chat</button>
+        </div>
+        <script>
+          let cups = (window.Taglet.getState() && window.Taglet.getState().cups) || 3;
+          const render = () => {
+            document.getElementById("cups").textContent = cups + " cups";
+            document.getElementById("bar").value = Math.min(100, Math.round((cups / 8) * 100));
+          };
+          render();
+          document.getElementById("addCup").onclick = () => {
+            cups += 1;
+            window.Taglet.setState({ cups });
+            render();
+          };
+          document.getElementById("copyBtn").onclick = () => {
+            window.Taglet.copyText("Today's water intake: " + cups + " cups");
+          };
+          document.getElementById("sendBtn").onclick = () => {
+            window.Taglet.sendPrompt("Logged " + cups + " cups today!", { cups });
+          };
+        <\/script>
+      `;
+
+      function mount() {
+        frame.srcdoc = buildWidgetDocument(sampleHtml, {
+          widgetId: "playground-habits",
+          state: store.load("playground-habits"),
+          submitted: store.isSubmitted("playground-habits"),
+          dark,
+        });
+      }
+
+      function updateParserPreview() {
+        const blocks = parseMessage(parserInput.value, { messageId: "playground" });
+        parserOutput.textContent = JSON.stringify(blocks, null, 2);
+      }
+
+      parserInput.addEventListener("input", updateParserPreview);
+      updateParserPreview();
+
+      document.getElementById("optionList").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-choice]");
+        if (!btn) return;
+        document.querySelectorAll("#optionList .tl-option-btn").forEach((el) => {
+          el.classList.toggle("selected", el === btn);
+          el.disabled = true;
+        });
+        document.getElementById("optionStatus").textContent = "Answered";
+        log("option selected → " + btn.dataset.choice);
+      });
+
+      document.getElementById("confirmBtn").addEventListener("click", (e) => {
+        const btn = e.currentTarget;
+        const card = document.getElementById("confirmCard");
+        card.classList.add("added");
+        btn.outerHTML = '<span class="tl-action-done">✓ Confirmed</span>';
+        log("action confirmed → Schedule design review for Thursday 14:00");
+      });
+
+      window.addEventListener("message", (e) => {
+        if (e.source !== frame.contentWindow) return;
+        const req = widgetRequest(e.data);
+        if (!req) return;
+        const reply = (result) =>
+          e.source.postMessage({ tl_reply: 1, request: e.data.request, result }, "*");
+        if (req.action === "resize") {
+          frame.style.height = req.height + "px";
+          return reply({ ok: true });
+        }
+        if (req.action === "saveState") {
+          store.save("playground-habits", req.state);
+          log("saveState → " + req.state);
+          return reply({ ok: true });
+        }
+        if (req.action === "copyText") {
+          log("copyText → " + req.text);
+          return reply({ ok: true });
+        }
+        if (req.action === "sendPrompt") {
+          store.markSubmitted("playground-habits", req.text);
+          badge.textContent = "Submitted";
+          log("sendPrompt → " + req.text + (req.detail ? " | hidden detail: " + req.detail : ""));
+          return reply({ ok: true });
+        }
+        reply({ ok: true });
+      });
+
+      document.getElementById("prompts").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-prompt]");
+        if (!btn) return;
+        log("prompt pill → " + btn.dataset.prompt);
+      });
+
+      themeBtn.onclick = () => {
+        dark = !dark;
+        document.body.classList.toggle("dark", dark);
+        rootEl.setAttribute("data-theme", dark ? "dark" : "light");
+        themeBtn.textContent = dark ? "Switch to Light" : "Switch to Dark";
+        mount();
+      };
+
+      mount();
+    </script>
+  </body>
+</html>

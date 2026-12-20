@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taglet-ui"
+version = "0.1.0"
+description = "Zero-DSL generative chat UI parser, HTML sanitizer, and cross-device SQLite state store for Taglet (<option>, <action>, <widget>)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+keywords = ["generative-ui", "llm", "chat-ui", "widgets", "sandbox"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["taglet*"]
