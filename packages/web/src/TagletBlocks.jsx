@@ -1,15 +1,20 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { ActionCard } from "./ActionCard.js";
+import { messageIdFromBlockId, resolveMessageId } from "./core.js";
 import { OptionCard } from "./OptionCard.js";
 import { WidgetCard } from "./WidgetCard.js";
 
 export function TagletBlocks({
   blocks = [],
-  messageId = "msg",
+  messageId: messageIdProp,
   renderText,
   onSelectOption,
   onCustomOption,
 }) {
+  const messageId = useMemo(
+    () => messageIdProp ?? messageIdForBlocks(blocks),
+    [messageIdProp, blocks],
+  );
   const rendered = [];
   const groupedPrompts = new Set();
 
@@ -76,4 +81,15 @@ export function TagletBlocks({
     }
   }
   return <div className="tl-blocks">{rendered}</div>;
+}
+
+// Without an explicit messageId, reuse the id the parser put into the block
+// ids, so cards share keys with the parser's output; failing that, hash the
+// blocks' content. A fixed default would make every message share one state.
+function messageIdForBlocks(blocks) {
+  for (const b of blocks || []) {
+    const fromId = messageIdFromBlockId(b?.widget_id ?? b?.action_id);
+    if (fromId) return fromId;
+  }
+  return resolveMessageId(undefined, JSON.stringify(blocks || []), "TagletBlocks");
 }

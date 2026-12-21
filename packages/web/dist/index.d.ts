@@ -100,6 +100,10 @@ export function WidgetCard(props: WidgetCardProps): ReactNode;
 
 export interface TagletBlocksProps {
   blocks?: TagletBlock[];
+  /**
+   * Your chat message's own id (the one you passed to parseMessage). Left
+   * out, it is recovered from the block ids, or else hashed from the blocks.
+   */
   messageId?: string;
   renderText?: (text: string) => ReactNode;
   onSelectOption?: (block: OptionBlock, index: number, choice: string) => void;

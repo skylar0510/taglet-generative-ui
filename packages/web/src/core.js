@@ -2,8 +2,11 @@
 
 export {
   StreamParser,
+  contentMessageId,
   extractWidgetTitle,
+  messageIdFromBlockId,
   parseMessage,
+  resolveMessageId,
   sanitizeWidgetHtml,
 } from "./parser.js";
 
@@ -276,7 +279,7 @@ export function widgetCSP(allowedImageSources = []) {
     "style-src 'unsafe-inline' data: blob:; img-src " +
     img.join(" ") +
     "; font-src data: blob:; media-src data: blob:; connect-src 'none'; " +
-    "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    "frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
   );
 }
 
@@ -288,7 +291,7 @@ const NAV_GUARD =
   "document.addEventListener('submit',function(e){e.preventDefault();e.stopImmediatePropagation();},true);" +
   "})();</script>";
 
-function bridgeScript(widgetId, stateJSON, submitted, bridgeAlias) {
+function bridgeScript(widgetId, stateJSON, submitted, bridgeAlias, nested) {
   const id = JSON.stringify(String(widgetId));
   const state = (stateJSON || "null").replace(/</g, "\\u003c");
   const aliasLine =
@@ -297,15 +300,17 @@ function bridgeScript(widgetId, stateJSON, submitted, bridgeAlias) {
       : "";
   return (
     "<script>(function(){if(window.Taglet)return;" +
+    // Inside the sandbox shell the host is two frames up; standalone it is the parent.
+    `var HOST=${nested ? "window.parent.parent" : "window.parent"};` +
     `var WID=${id};var _state=null;try{_state=${state};}catch(_){_state=null;}` +
     `var _submitted=${submitted ? "true" : "false"};var _last=null;var _seq=0;var _wait={};` +
     "if(_submitted)document.documentElement.classList.add('tl-submitted');" +
     "function track(e){if(e.target&&e.target.closest)_last=e.target.closest('button, .tl-btn');}" +
     "document.addEventListener('pointerdown',track,true);document.addEventListener('click',track,true);" +
     "function post(p){return new Promise(function(res){var n=++_seq;_wait[n]=res;p.tl=1;p.widget_id=WID;p.request=n;" +
-    "try{window.parent.postMessage(p,'*');}catch(_){delete _wait[n];res({ok:false,error:'bridge_unavailable'});}" +
+    "try{HOST.postMessage(p,'*');}catch(_){delete _wait[n];res({ok:false,error:'bridge_unavailable'});}" +
     "setTimeout(function(){if(_wait[n]){delete _wait[n];res({ok:false,error:'timeout'});}},20000);});}" +
-    "window.addEventListener('message',function(e){var d=e.data;if(!d||e.source!==window.parent)return;" +
+    "window.addEventListener('message',function(e){var d=e.data;if(!d||e.source!==HOST)return;" +
     "if(d.tl_sync===1){if(d.state!==undefined){_state=d.state;}if(d.submitted){_submitted=true;document.documentElement.classList.add('tl-submitted');}" +
     "try{window.dispatchEvent(new CustomEvent('taglet:state-sync',{detail:{state:_state,submitted:_submitted}}));}catch(_){}return;}" +
     "if(d.tl_reply!==1)return;var r=_wait[d.request];if(r){delete _wait[d.request];r(d.result||{ok:false});}});" +
@@ -354,6 +359,7 @@ export function buildWidgetDocument(
     dark = false,
     palette = {},
     bridgeAlias = "",
+    nested = false,
   } = {},
 ) {
   let doc = String(html || "");
@@ -369,11 +375,70 @@ export function buildWidgetDocument(
       : '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">') +
     widgetThemeCSS(dark, palette) +
     NAV_GUARD +
-    bridgeScript(widgetId, state, submitted, bridgeAlias);
+    bridgeScript(widgetId, state, submitted, bridgeAlias, nested);
   const doctype = doc.match(/^\s*<!doctype\s[^>]*>/i);
   return doctype
     ? doctype[0] + head + doc.slice(doctype[0].length)
     : "<!doctype html>" + head + doc;
+}
+
+const scriptString = (value) =>
+  JSON.stringify(String(value))
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+/**
+ * Outer sandbox document. A widget document must never be mounted directly in
+ * the host page: CSP does not govern navigation, so a widget could set
+ * `location` to an outside page that keeps the bridge. Inside this shell the
+ * widget runs in a nested `sandbox="allow-scripts"` frame, and the shell's
+ * `frame-src 'none'` stops that frame from loading anything but its srcdoc.
+ * If the nested frame loads a second time anyway, the shell removes it and
+ * posts `{ tl_shell: 1, event: "navigated" }` to the host.
+ *
+ * The nested frame inherits this shell's CSP, so the shell uses the widget's
+ * own policy, which already contains `frame-src 'none'; child-src 'none'`.
+ */
+export function buildWidgetShell(
+  widgetDocument,
+  { allowedImageSources = [], title = "Widget" } = {},
+) {
+  return (
+    "<!doctype html><html><head><meta charset=\"utf-8\">" +
+    `<meta http-equiv="Content-Security-Policy" content="${widgetCSP(allowedImageSources)}">` +
+    "<style>html,body{margin:0;height:100%;overflow:hidden;background:transparent;}" +
+    "iframe{display:block;border:0;width:100%;height:100%;background:transparent;}</style>" +
+    "</head><body><script>(function(){var loads=0;var f=document.createElement('iframe');" +
+    "f.setAttribute('sandbox','allow-scripts');f.setAttribute('referrerpolicy','no-referrer');" +
+    `f.setAttribute('title',${scriptString(title)});` +
+    "f.addEventListener('load',function(){loads+=1;if(loads<2)return;" +
+    "try{f.remove();}catch(_){}" +
+    "try{window.parent.postMessage({tl_shell:1,event:'navigated'},'*');}catch(_){}});" +
+    `f.srcdoc=${scriptString(widgetDocument)};` +
+    "document.body.appendChild(f);})();</script></body></html>"
+  );
+}
+
+/** Widget document wrapped in the sandbox shell: what WidgetCard mounts. */
+export function buildSandboxedWidget(html, options = {}) {
+  return buildWidgetShell(buildWidgetDocument(html, { ...options, nested: true }), {
+    allowedImageSources: options.allowedImageSources,
+    title: options.title,
+  });
+}
+
+/**
+ * True when a message event comes from the widget frame inside `shellWindow`
+ * (the outer iframe's contentWindow), and not from the shell itself.
+ */
+export function isWidgetMessageSource(source, shellWindow) {
+  if (!source || !shellWindow || source === shellWindow) return false;
+  try {
+    return source.parent === shellWindow;
+  } catch {
+    return false;
+  }
 }
 
 export function widgetRequest(data) {

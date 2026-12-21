@@ -37,11 +37,80 @@ export function extractWidgetTitle(attrText = "") {
 }
 
 export function sanitizeWidgetHtml(html = "") {
-  return String(html)
-    .replace(EXTERNAL_SCRIPT_RE, "")
-    .replace(EXTERNAL_STYLE_RE, "")
-    .replace(FORBIDDEN_TAG_RE, "")
-    .trim();
+  // Repeat until nothing changes: a single pass can be defeated by nesting,
+  // e.g. `<me<meta>ta http-equiv="refresh" ...>` collapses into a real <meta>.
+  // Every pass only removes text, so the loop always ends.
+  let current = String(html);
+  for (;;) {
+    const next = current
+      .replace(EXTERNAL_SCRIPT_RE, "")
+      .replace(EXTERNAL_STYLE_RE, "")
+      .replace(FORBIDDEN_TAG_RE, "");
+    if (next === current) return next.trim();
+    current = next;
+  }
+}
+
+const FNV64_OFFSET = 0xcbf29ce484222325n;
+const FNV64_PRIME = 0x100000001b3n;
+const FNV64_MASK = 0xffffffffffffffffn;
+
+/**
+ * Stable fallback message id derived from content (64-bit FNV-1a over UTF-8,
+ * as `m-<16 hex>`). The Python package computes the same value, so a message
+ * parsed on the server and on the client gets the same widget/action ids.
+ */
+export function contentMessageId(text = "") {
+  let hash = FNV64_OFFSET;
+  for (const byte of new TextEncoder().encode(String(text))) {
+    hash ^= BigInt(byte);
+    hash = (hash * FNV64_PRIME) & FNV64_MASK;
+  }
+  return `m-${hash.toString(16).padStart(16, "0")}`;
+}
+
+let warnedMissingMessageId = false;
+
+function isProduction() {
+  try {
+    return (
+      typeof process !== "undefined" &&
+      process?.env?.NODE_ENV === "production"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** One-time development warning when a caller leaves out `messageId`. */
+export function warnMissingMessageId(where = "Taglet") {
+  if (warnedMissingMessageId || isProduction()) return;
+  warnedMissingMessageId = true;
+  if (typeof console !== "undefined" && console.warn) {
+    console.warn(
+      `[taglet] ${where}: no messageId given. Falling back to a content hash, ` +
+        "so two messages with identical text will share widget and action state. " +
+        "Pass your chat message's own id as messageId.",
+    );
+  }
+}
+
+const hasMessageId = (id) =>
+  id !== undefined && id !== null && String(id).trim() !== "";
+
+/** Returns the caller's messageId, or a content-hash fallback (with a dev warning). */
+export function resolveMessageId(messageId, contentSource, where) {
+  if (hasMessageId(messageId)) return String(messageId);
+  warnMissingMessageId(where);
+  return contentMessageId(contentSource);
+}
+
+const BLOCK_ID_RE = /^(.+)-(?:act|w)-\d+$/;
+
+/** Recovers the message id from a parser-generated id like `m-1-w-2` or `m-1-act-1`. */
+export function messageIdFromBlockId(blockId) {
+  const m = typeof blockId === "string" ? blockId.match(BLOCK_ID_RE) : null;
+  return m ? m[1] : null;
 }
 
 function parseOptionPayload(raw) {
@@ -147,10 +216,11 @@ const inSpans = (pos, spans) => spans.some(([s, e]) => pos >= s && pos < e);
 
 export function parseMessage(
   text,
-  { messageId = "msg", streaming = false } = {},
+  { messageId, streaming = false } = {},
 ) {
   const source = String(text || "");
   if (!source) return [];
+  messageId = resolveMessageId(messageId, source, "parseMessage");
   const fences = fenceSpans(source);
   const blocks = [];
   let cursor = 0;
@@ -211,7 +281,9 @@ export function parseMessage(
 }
 
 export class StreamParser {
-  constructor({ messageId = "msg" } = {}) {
+  constructor({ messageId } = {}) {
+    // Left undefined, each feed()/finish() derives the id from the text so far;
+    // the final ids match parseMessage() on the complete text.
     this.messageId = messageId;
     this._buffer = "";
   }
