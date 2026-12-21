@@ -5,7 +5,7 @@ Zero-DSL generative chat UI components (`<option>`, `<action>`, and sandboxed HT
 ## Exports
 
 - `@taglet/web` — React components (`TagletProvider`, `TagletBlocks`, `OptionCard`, `ActionCard`, `WidgetCard`) + all core exports.
-- `@taglet/web/core` — Framework-agnostic `parseMessage`, `StreamParser`, `buildWidgetDocument`, `widgetCSP`, `widgetThemeCSS`, `createLocalStateStore`, `createRemoteStateStore`, and `widgetRequest`.
+- `@taglet/web/core` — Framework-agnostic `parseMessage`, `StreamParser`, `contentMessageId`, `buildSandboxedWidget` (what `WidgetCard` mounts), `buildWidgetShell`, `isWidgetMessageSource`, `buildWidgetDocument`, `widgetCSP`, `widgetThemeCSS`, `createLocalStateStore`, `createRemoteStateStore`, and `widgetRequest`.
 - `@taglet/web/styles.css` — Optional default light & dark stylesheet.
 
 ## Quick Example

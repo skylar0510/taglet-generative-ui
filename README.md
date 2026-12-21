@@ -24,7 +24,7 @@
 
 仓库里已经帮你处理好这些比较琐碎的底层细节：
 - **协议解析与流式防闪烁**：Python 和 JS 两端都有零依赖解析器，自动忽略代码块里的示例标签；流式输出时不会把半截 JSON 闪到屏幕上，`<widget>` 生成期间会先显示加载骨架屏。
-- **小组件安全隔离与桥接**：自带离线沙盒（禁止外链请求、拦截页面跳转）、手势校验、`window.Taglet` 桥接（`sendPrompt` / `callAction` / `sendImage` / `copyText` / `setState`），以及运行出错时的纯文本降级与重试。
+- **小组件安全隔离与桥接**：小组件跑在两层沙盒里：CSP 禁止联网，外层壳页面的 `frame-src 'none'` 拦住小组件把自己跳到外部网页；iOS / macOS 端另有网络拦截规则、导航白名单和非持久化存储。另有手势校验、`window.Taglet` 桥接（`sendPrompt` / `callAction` / `sendImage` / `copyText` / `setState`），以及运行出错时的纯文本降级与重试。
 - **跨端状态同步（可选）**：默认使用本地存储；如果你同时有 Web 和 iOS/macOS 客户端，也可以接上仓库里的 SQLite 乐观锁存储（`state_revision`）同步组件状态。
 - **样式可完全替换**：自带一套克制的浅色/深色默认主题作为起点，但组件结构和 CSS 变量都尽量解耦，方便你按自己的前端风格重新设计。
 
@@ -84,6 +84,8 @@ const blocks = parseMessage(message.text, { messageId: message.id });
 </TagletProvider>
 ```
 
+`messageId` 请传聊天消息自己的 id：小组件和追问胶囊的状态都按它区分。不传时会退回用消息内容的哈希（开发模式下会打一条警告），内容完全相同的两条消息会共用状态。
+
 ### 4. 接入 SwiftUI
 通过 Swift Package Manager 引入 `packages/swift`（`TagletKit` + `TagletUI`），将解析后的块传入 `TagletWidgetView`、`TagletActionGroup`、`TagletActionCard` 或 `TagletOptionCard`，可通过 `.environment(\.tagletStyle, ...)` 调整配色，或直接 Fork 修改视图。
 
@@ -93,6 +95,11 @@ const blocks = parseMessage(message.text, { messageId: message.id });
 python3 -m http.server 8765
 # 浏览器访问 http://localhost:8765/examples/playground/
 ```
+
+## 安全边界
+
+- 小组件不能联网，也不能跳到别的页面；但它发出的 `sendPrompt` 文本和 `callAction` 的名字、参数都是模型写的。宿主请对 `callAction` 的名字做白名单，在宿主侧重新校验 `payload`，涉及花钱或对外发送的动作再让用户确认一次。
+- 用 `WidgetCard` 时这些隔离已经接好。如果自己挂 iframe，请用 `buildSandboxedWidget()` 生成 `srcdoc`，并用 `isWidgetMessageSource(e.source, iframe.contentWindow)` 校验消息来源（参考 `examples/playground`）；不要直接把 `buildWidgetDocument()` 的结果挂进宿主页面。
 
 ## 运行测试
 

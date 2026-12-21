@@ -159,8 +159,9 @@
 
     <script type="module">
       import {
-        buildWidgetDocument,
+        buildSandboxedWidget,
         createLocalStateStore,
+        isWidgetMessageSource,
         parseMessage,
         widgetRequest,
       } from "../../packages/web/dist/core.js";
@@ -221,7 +222,9 @@
       `;
 
       function mount() {
-        frame.srcdoc = buildWidgetDocument(sampleHtml, {
+        // The frame holds a sandbox shell; the widget runs in a frame inside it.
+        frame.srcdoc = buildSandboxedWidget(sampleHtml, {
+          title: "Habit tracker",
           widgetId: "playground-habits",
           state: store.load("playground-habits"),
           submitted: store.isSubmitted("playground-habits"),
@@ -257,7 +260,11 @@
       });
 
       window.addEventListener("message", (e) => {
-        if (e.source !== frame.contentWindow) return;
+        if (e.source === frame.contentWindow) {
+          if (e.data?.tl_shell === 1) log("widget tried to leave its sandbox and was removed");
+          return;
+        }
+        if (!isWidgetMessageSource(e.source, frame.contentWindow)) return;
         const req = widgetRequest(e.data);
         if (!req) return;
         const reply = (result) =>
