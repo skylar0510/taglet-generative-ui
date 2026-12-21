@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   TAGLET_PLACEHOLDER_HEIGHT,
-  buildWidgetDocument,
+  buildSandboxedWidget,
   extractWidgetFallbackSummary,
+  isWidgetMessageSource,
+  messageIdFromBlockId,
+  resolveMessageId,
   widgetRequest,
 } from "./core.js";
 import { useTaglet } from "./TagletProvider.js";
@@ -19,14 +22,29 @@ function recentGesture(iframeEl, lastFocusAt) {
   return typeof document !== "undefined" && document.activeElement === iframeEl;
 }
 
-export function WidgetCard({ block, messageId = "msg" }) {
+export function WidgetCard({ block, messageId: messageIdProp }) {
   const ctx = useTaglet();
   const labels = ctx?.labels || {};
+  const messageId = useMemo(
+    () =>
+      messageIdProp ??
+      messageIdFromBlockId(block?.widget_id) ??
+      resolveMessageId(
+        undefined,
+        `${block?.title || ""}\n${block?.html || ""}`,
+        "WidgetCard",
+      ),
+    [messageIdProp, block?.widget_id, block?.title, block?.html],
+  );
   const id = String(block?.widget_id || `${messageId}-widget`);
   const html = typeof block?.html === "string" ? block.html : "";
   const pending = !html && !block?.error && Boolean(block?.pending);
+  // The outer frame holds the sandbox shell; the widget runs in a frame inside it.
   const iframeRef = useRef(null);
   const lastFocusRef = useRef(0);
+  // Set once the widget frame has loaded a second document: from then on
+  // nothing it sends is trusted, until the user retries.
+  const navigatedRef = useRef(false);
   const [height, setHeight] = useState(TAGLET_PLACEHOLDER_HEIGHT);
   const [ready, setReady] = useState(false);
   const [failedReason, setFailedReason] = useState(block?.error || null);
@@ -48,7 +66,7 @@ export function WidgetCard({ block, messageId = "msg" }) {
       if (cancelled || !remote || !remote.state_revision) return;
       if (remote.submitted) setSubmitted(true);
       try {
-        iframeRef.current?.contentWindow?.postMessage(
+        iframeRef.current?.contentWindow?.frames?.[0]?.postMessage(
           {
             tl_sync: 1,
             state: remote.state,
@@ -66,7 +84,8 @@ export function WidgetCard({ block, messageId = "msg" }) {
   const srcDoc = useMemo(
     () =>
       html && !block?.error
-        ? buildWidgetDocument(html, {
+        ? buildSandboxedWidget(html, {
+            title: block?.title || "Widget",
             widgetId: id,
             state: ctx?.stateStore?.load(id) ?? null,
             submitted: ctx?.stateStore?.isSubmitted(id) || false,
@@ -79,6 +98,7 @@ export function WidgetCard({ block, messageId = "msg" }) {
     [
       html,
       block?.error,
+      block?.title,
       id,
       ctx?.stateStore,
       ctx?.allowedImageSources,
@@ -93,6 +113,7 @@ export function WidgetCard({ block, messageId = "msg" }) {
     if (!srcDoc) return;
     setReady(false);
     setFailedReason(null);
+    navigatedRef.current = false;
     const timer = setTimeout(() => setFailedReason("timeout"), READY_TIMEOUT);
 
     const onBlur = () => {
@@ -102,7 +123,20 @@ export function WidgetCard({ block, messageId = "msg" }) {
     };
 
     const onMessage = async (e) => {
-      if (e.source !== iframeRef.current?.contentWindow) return;
+      const shell = iframeRef.current?.contentWindow;
+      if (!shell || !e.source) return;
+      if (e.source === shell) {
+        // Only the shell's own report: the widget frame loaded a second page.
+        if (e.data?.tl_shell === 1 && e.data.event === "navigated") {
+          navigatedRef.current = true;
+          clearTimeout(timer);
+          setReady(false);
+          setFailedReason("navigated");
+        }
+        return;
+      }
+      if (navigatedRef.current) return;
+      if (!isWidgetMessageSource(e.source, shell)) return;
       const req = widgetRequest(e.data);
       if (!req) return;
       const reply = (result) => {

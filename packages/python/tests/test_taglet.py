@@ -6,6 +6,7 @@ from taglet import (
     SQLiteWidgetStateStore,
     StateConflictError,
     StreamParser,
+    content_message_id,
     parse_message,
     sanitize_widget_html,
 )
@@ -63,6 +64,47 @@ class TagletParserTests(unittest.TestCase):
 
 
 class SQLiteStateStoreTests(unittest.TestCase):
+    def test_sanitizer_cannot_be_bypassed_by_nesting_forbidden_tags(self):
+        nested = (
+            '<me<meta>ta http-equiv="refresh" content="0;url=https://evil.example">'
+            '<ifr<iframe></iframe>ame src="https://evil.example"></iframe>'
+            '<scr<script src="x.js"></script>ipt src="https://evil.example/a.js"></script>'
+            "<p>kept</p>"
+        )
+        cleaned = sanitize_widget_html(nested)
+        self.assertNotRegex(cleaned.lower(), r"<\s*(meta|iframe)\b")
+        self.assertNotIn("evil.example", cleaned)
+        self.assertIn("<p>kept</p>", cleaned)
+
+    def test_missing_message_id_falls_back_to_content_hash_not_shared_default(self):
+        first = '<action>{"type":"prompt","title":"More"}</action><widget title="A"><p>a</p></widget>'
+        second = '<action>{"type":"prompt","title":"Less"}</action><widget title="B"><p>b</p></widget>'
+        with self.assertWarns(UserWarning):
+            a = parse_message(first)
+        with self.assertWarns(UserWarning):
+            b = parse_message(second)
+        with self.assertWarns(UserWarning):
+            again = parse_message(first)
+        self.assertNotEqual(a[0]["action_id"], b[0]["action_id"])
+        self.assertNotEqual(a[1]["widget_id"], b[1]["widget_id"])
+        self.assertEqual(a[1]["widget_id"], again[1]["widget_id"])
+        self.assertEqual(a[1]["widget_id"], f"{content_message_id(first)}-w-1")
+        self.assertFalse(a[1]["widget_id"].startswith("msg-"))
+
+    def test_content_message_id_matches_the_web_package(self):
+        # Same vectors as packages/web/tests (64-bit FNV-1a over UTF-8).
+        self.assertEqual(content_message_id(""), "m-cbf29ce484222325")
+        self.assertEqual(content_message_id("hello"), "m-a430d84680aabd0b")
+        self.assertEqual(content_message_id("你好 <widget>"), "m-83edb59b515f4ccb")
+
+    def test_explicit_message_id_is_kept_without_warning(self):
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            blocks = parse_message('<widget title="T"><p>x</p></widget>', message_id=7)
+        self.assertEqual(blocks[0]["widget_id"], "7-w-1")
+
     def test_memory_db_persists_across_calls_and_handles_conflict(self):
         with SQLiteWidgetStateStore(":memory:") as store:
             v1 = store.patch("w-1", state={"count": 1}, message_id="m1")

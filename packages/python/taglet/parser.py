@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from typing import Any
 
 from .action import parse_action_payload
@@ -26,6 +27,36 @@ _OPEN_TAG_RE = re.compile(
 )
 
 
+_FNV64_OFFSET = 0xCBF29CE484222325
+_FNV64_PRIME = 0x100000001B3
+_FNV64_MASK = 0xFFFFFFFFFFFFFFFF
+
+
+def content_message_id(text: str) -> str:
+    """Stable fallback message id derived from content.
+
+    64-bit FNV-1a over UTF-8, as ``m-<16 hex>``. ``@taglet/web`` computes the same
+    value (``contentMessageId``), so server- and client-side parsing agree.
+    """
+    value = _FNV64_OFFSET
+    for byte in str(text or "").encode("utf-8"):
+        value ^= byte
+        value = (value * _FNV64_PRIME) & _FNV64_MASK
+    return f"m-{value:016x}"
+
+
+def _resolve_message_id(message_id: str | int | None, source: str) -> str:
+    if message_id is not None and str(message_id).strip():
+        return str(message_id)
+    warnings.warn(
+        "taglet.parse_message: no message_id given. Falling back to a content hash, "
+        "so two messages with identical text will share widget and action state. "
+        "Pass your chat message's own id as message_id.",
+        stacklevel=3,
+    )
+    return content_message_id(source)
+
+
 def _fence_spans(text: str) -> list[tuple[int, int]]:
     return [(m.start(), m.end()) for m in _FENCE_RE.finditer(text)]
 
@@ -37,7 +68,7 @@ def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
 def parse_message(
     text: str,
     *,
-    message_id: str | int = "msg",
+    message_id: str | int | None = None,
     streaming: bool = False,
 ) -> list[dict[str, Any]]:
     """Split assistant Markdown into ordered text / option / action / widget blocks.
@@ -46,10 +77,15 @@ def parse_message(
     When ``streaming=True``:
     - an unclosed ``<widget title="...">`` emits a ``pending: True`` placeholder block;
     - an unclosed ``<option>`` or ``<action>`` at the tail is shielded from raw text flicker.
+
+    Pass the chat message's own id as ``message_id``: widget and action ids, and
+    therefore their saved state, are scoped by it. Without one, the id falls back
+    to a hash of the text (with a warning).
     """
     source = str(text or "")
     if not source:
         return []
+    message_id = _resolve_message_id(message_id, source)
     fences = _fence_spans(source)
     blocks: list[dict[str, Any]] = []
     cursor = 0
@@ -115,7 +151,7 @@ def parse_message(
 class StreamParser:
     """Incremental helper around ``parse_message`` for SSE / streaming chat loops."""
 
-    def __init__(self, *, message_id: str | int = "msg") -> None:
+    def __init__(self, *, message_id: str | int | None = None) -> None:
         self.message_id = message_id
         self._buffer: list[str] = []
 

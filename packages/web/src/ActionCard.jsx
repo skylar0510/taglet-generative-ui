@@ -1,7 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { messageIdFromBlockId, resolveMessageId } from "./core.js";
 import { useTaglet } from "./TagletProvider.js";
 
-export function ActionCard({ block, messageId = "msg" }) {
+export function ActionCard({ block, messageId: messageIdProp }) {
+  const messageId = useMemo(
+    () =>
+      messageIdProp ??
+      messageIdFromBlockId(block?.action_id) ??
+      resolveMessageId(undefined, JSON.stringify(block || {}), "ActionCard"),
+    [messageIdProp, block],
+  );
   const ctx = useTaglet();
   const labels = ctx?.labels || {};
   const isPrompt = block?.kind === "prompt";

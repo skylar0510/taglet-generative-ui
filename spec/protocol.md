@@ -46,6 +46,9 @@ Parsers accept up to **4** `<action>` blocks per assistant message (the recommen
 
 - At most 2 widgets per assistant message; maximum HTML payload is 128 KiB UTF-8 (oversized widgets emit `html: ""` and `error: "widget_too_large"` instead of truncating HTML).
 - Host strips `<script src>`, `<link rel="stylesheet">`, `<iframe>`, `<object>`, `<embed>`, `<base>`, `<meta>` and enforces `connect-src 'none'` CSP (with optional host-configured `allowedImageSources`).
+- Web hosts run the widget document in a nested `sandbox="allow-scripts"` frame inside a sandbox shell whose CSP has `frame-src 'none'; child-src 'none'`, so the widget cannot navigate itself to an outside page. Hosts accept bridge messages only when `event.source.parent` is that shell; if the nested frame loads a second document anyway, the shell removes it and posts `{ tl_shell: 1, event: "navigated" }`.
+- Native (WKWebView) hosts allow only the initial `about:blank` main-frame load (plus in-page anchors), accept bridge messages only from that frame, block the network with a content rule list, and use a non-persistent data store.
+- Widget and action ids are `<messageId>-w-<n>` / `<messageId>-act-<n>`. Hosts should pass the chat message's own id; without one, parsers fall back to `m-<64-bit FNV-1a of the UTF-8 text, 16 hex>` (identical in the JS and Python parsers).
 - Host injects `window.Taglet` (with optional compatibility alias):
   - `getState()` / `setState(patch)` / `saveState(json)` (JSON ≤ 4 KiB)
   - `sendPrompt(displayText, detail?)` (user-gesture gated, one submission lock)
@@ -62,7 +65,7 @@ For cross-device persistence (e.g., Web ↔ SwiftUI), `createRemoteStateStore(lo
 - **`GET <endpoint(widget_id)>`** → `200 OK`:
   ```json
   {
-    "widget_id": "msg-1-w0",
+    "widget_id": "msg-1-w-1",
     "state": { "cups": 4 },
     "submitted": false,
     "selected_label": null,

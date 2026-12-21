@@ -38,7 +38,12 @@ export type TagletBlock = TextBlock | OptionBlock | ActionBlock | WidgetBlock;
 
 export interface ParseMessageOptions {
   streaming?: boolean;
-  messageId?: string;
+  /**
+   * Your chat message's own id. Widget and action ids, and so their saved
+   * state, are scoped by it. Left out, it falls back to a hash of the text
+   * (`contentMessageId`), with a one-time development warning.
+   */
+  messageId?: string | number;
 }
 
 export interface ParsedImageDataUrl {
@@ -91,6 +96,17 @@ export interface BuildWidgetDocumentOptions {
   palette?: Record<string, string>;
   allowedImageSources?: string[];
   bridgeAlias?: string;
+  /**
+   * The document will run inside `buildWidgetShell`, so the bridge talks to
+   * `window.parent.parent`. Defaults to `false` (talks to `window.parent`).
+   */
+  nested?: boolean;
+}
+
+export interface BuildWidgetShellOptions {
+  allowedImageSources?: string[];
+  /** Accessible title of the nested widget frame. */
+  title?: string;
 }
 
 export type WidgetBridgeRequest =
@@ -115,9 +131,19 @@ export const TAGLET_IMAGE_DATA_URL_MAX: number;
 export function extractWidgetTitle(attrText?: string): string;
 export function sanitizeWidgetHtml(html?: string): string;
 export function parseMessage(raw: string, options?: ParseMessageOptions): TagletBlock[];
+/** 64-bit FNV-1a of the UTF-8 text, as `m-<16 hex>`; same as Python's `content_message_id`. */
+export function contentMessageId(text?: string): string;
+/** Recovers the message id from a parser-generated id such as `m-1-w-2` or `m-1-act-1`. */
+export function messageIdFromBlockId(blockId: unknown): string | null;
+/** The given messageId, or `contentMessageId(contentSource)` with a one-time dev warning. */
+export function resolveMessageId(
+  messageId: string | number | null | undefined,
+  contentSource: string,
+  where?: string,
+): string;
 
 export class StreamParser {
-  constructor(options?: { messageId?: string });
+  constructor(options?: { messageId?: string | number });
   feed(chunk: string): TagletBlock[];
   finish(): TagletBlock[];
 }
@@ -134,4 +160,19 @@ export function extractWidgetFallbackSummary(html: string, maxChars?: number): s
 export function widgetThemeCSS(dark?: boolean, palette?: Record<string, string>): string;
 export function widgetCSP(allowedImageSources?: string[]): string;
 export function buildWidgetDocument(bodyHtml: string, options?: BuildWidgetDocumentOptions): string;
+/**
+ * Outer sandbox document. Mount this (not a bare widget document) in an
+ * `<iframe sandbox="allow-scripts" srcdoc>`: its `frame-src 'none'` keeps the
+ * nested widget frame from navigating to an outside page, and it posts
+ * `{ tl_shell: 1, event: "navigated" }` to the host if the widget frame loads
+ * a second document anyway.
+ */
+export function buildWidgetShell(widgetDocument: string, options?: BuildWidgetShellOptions): string;
+/** `buildWidgetShell(buildWidgetDocument(html, { ...options, nested: true }))`. */
+export function buildSandboxedWidget(
+  bodyHtml: string,
+  options?: BuildWidgetDocumentOptions & BuildWidgetShellOptions,
+): string;
+/** True only for a message sent by the widget frame inside `shellWindow`. */
+export function isWidgetMessageSource(source: unknown, shellWindow: unknown): boolean;
 export function widgetRequest(data: unknown): WidgetBridgeRequest | null;

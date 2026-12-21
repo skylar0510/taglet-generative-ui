@@ -209,18 +209,8 @@ public enum TagletBridgeMessage: Equatable, Sendable {
 
 public enum TagletWidgetDocumentBuilder {
     public static func csp(allowedImageSources: [String] = []) -> String {
-        var img = ["data:", "blob:"]
-        for raw in allowedImageSources {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty,
-               !trimmed.contains(";"),
-               !trimmed.contains("\n"),
-               !trimmed.contains("\r"),
-               !trimmed.contains("\"") {
-                img.append(trimmed)
-            }
-        }
-        return "default-src data: blob:; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; img-src \(img.joined(separator: " ")); font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+        let img = ["data:", "blob:"] + TagletWidgetPolicy.validatedImageSources(allowedImageSources)
+        return "default-src data: blob:; script-src 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'unsafe-inline' data: blob:; img-src \(img.joined(separator: " ")); font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
 
     public static func themeCSS(dark: Bool = false) -> String {
@@ -397,5 +387,145 @@ public enum TagletWidgetDocumentBuilder {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count > maxChars else { return text }
         return String(text.prefix(maxChars)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+/// Isolation rules for widget web views, kept free of WebKit so they can be
+/// unit-tested. `TagletUI` applies them: navigation is limited to the initial
+/// `about:blank` document, bridge messages are accepted only from that main
+/// frame, network requests are blocked by a content rule list, and actions
+/// that reach the host need a recent real tap.
+public enum TagletWidgetPolicy {
+    /// How long a tap or click authorizes one host-impacting bridge action.
+    public static let gestureWindow: TimeInterval = 1.5
+
+    /// Image sources accepted into the CSP and the content rules: only
+    /// `http(s)://` sources with no whitespace, quotes, `;` or backslash.
+    public static func validatedImageSources(_ sources: [String]) -> [String] {
+        sources.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.range(
+                of: #"^https?://[^\s;"'\\]+$"#,
+                options: [.regularExpression, .caseInsensitive]
+            ) != nil else { return nil }
+            return trimmed
+        }
+    }
+
+    /// The widget document is loaded with `loadHTMLString(_:baseURL: nil)`, so
+    /// the only page it may show is `about:blank` in the main frame: the
+    /// initial load, then same-document fragment jumps. Everything else,
+    /// including script-driven `location` changes, is cancelled.
+    public static func allowsNavigation(url: URL?, isMainFrame: Bool, isInitialLoad: Bool) -> Bool {
+        guard isMainFrame, let url else { return false }
+        let (base, fragment) = splitFragment(url.absoluteString)
+        guard base == "about:blank" else { return false }
+        return isInitialLoad ? fragment == nil : fragment != nil
+    }
+
+    /// Bridge messages count only from the widget document itself.
+    public static func acceptsMessage(isMainFrame: Bool, frameURL: URL?) -> Bool {
+        guard isMainFrame else { return false }
+        guard let frameURL else { return true }
+        return splitFragment(frameURL.absoluteString).base == "about:blank"
+    }
+
+    /// Messages that act for the user and so need a recent real tap or click.
+    public static func requiresUserGesture(_ message: TagletBridgeMessage) -> Bool {
+        switch message {
+        case .sendPrompt, .sendImage, .copyText, .callAction:
+            return true
+        case .ready, .resize, .saveState, .reportError:
+            return false
+        }
+    }
+
+    /// `WKContentRuleList` JSON: block every request except `data:`, `blob:`,
+    /// `about:` and images from the validated `allowedImageSources`.
+    public static func networkBlockingRules(allowedImageSources: [String] = []) -> String {
+        var rules: [[String: Any]] = [
+            ["trigger": ["url-filter": ".*"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^data:"], "action": ["type": "ignore-previous-rules"]],
+            ["trigger": ["url-filter": "^blob:"], "action": ["type": "ignore-previous-rules"]],
+            ["trigger": ["url-filter": "^about:"], "action": ["type": "ignore-previous-rules"]],
+        ]
+        for filter in validatedImageSources(allowedImageSources).flatMap(imageURLFilters) {
+            rules.append([
+                "trigger": ["url-filter": filter, "resource-type": ["image"]],
+                "action": ["type": "ignore-previous-rules"],
+            ])
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8) else {
+            // Fail closed: without the image exceptions, everything stays blocked.
+            return #"[{"action":{"type":"block"},"trigger":{"url-filter":".*"}}]"#
+        }
+        return json
+    }
+
+    /// Stable identifier for a compiled rule list (64-bit FNV-1a of the JSON).
+    public static func ruleListIdentifier(for rulesJSON: String) -> String {
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        for byte in rulesJSON.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01B3
+        }
+        return "taglet-widget-" + String(hash, radix: 16)
+    }
+
+    /// Mirrors CSP source matching closely enough for an extra layer: a bare
+    /// origin allows any path on it, a path ending in `/` is a prefix, any
+    /// other path is one exact resource. `*` becomes a wildcard.
+    static func imageURLFilters(_ source: String) -> [String] {
+        let schemeEnd = source.range(of: "://")!.upperBound
+        let afterScheme = source[schemeEnd...]
+        let pattern = escapeRegex(source).replacingOccurrences(of: "\\*", with: ".*")
+        if !afterScheme.contains("/") {
+            return ["^\(pattern)/"]
+        }
+        if source.hasSuffix("/") {
+            return ["^\(pattern)"]
+        }
+        return ["^\(pattern)$", "^\(pattern)\\?"]
+    }
+
+    private static func escapeRegex(_ literal: String) -> String {
+        let specials = Set(#"\.+*?^$()[]{}|"#.unicodeScalars)
+        var result = ""
+        for scalar in literal.unicodeScalars {
+            if specials.contains(scalar) { result.append("\\") }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
+    private static func splitFragment(_ string: String) -> (base: String, fragment: String?) {
+        guard let hash = string.firstIndex(of: "#") else { return (string, nil) }
+        return (String(string[..<hash]), String(string[string.index(after: hash)...]))
+    }
+}
+
+/// One real tap or click authorizes one host-impacting bridge action within
+/// `TagletWidgetPolicy.gestureWindow`. Without this, a widget could call
+/// `sendPrompt` or `callAction` on load and act in the user's name.
+public struct TagletGestureGate: Sendable {
+    public private(set) var lastInteraction: Date?
+    public let window: TimeInterval
+
+    public init(window: TimeInterval = TagletWidgetPolicy.gestureWindow) {
+        self.window = window
+    }
+
+    public mutating func recordInteraction(at date: Date = Date()) {
+        lastInteraction = date
+    }
+
+    /// True if a tap happened within the window; the tap is then used up.
+    public mutating func consume(at now: Date = Date()) -> Bool {
+        guard let last = lastInteraction else { return false }
+        let elapsed = now.timeIntervalSince(last)
+        guard elapsed >= 0, elapsed <= window else { return false }
+        lastInteraction = nil
+        return true
     }
 }

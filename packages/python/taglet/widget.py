@@ -32,11 +32,20 @@ def extract_widget_title(attr_text: str) -> str:
 
 
 def sanitize_widget_html(html: str) -> str:
-    """Strip external scripts, external stylesheets, and nested frame/object tags."""
-    cleaned = _EXTERNAL_SCRIPT_RE.sub("", html or "")
-    cleaned = _EXTERNAL_STYLE_RE.sub("", cleaned)
-    cleaned = _FORBIDDEN_TAG_RE.sub("", cleaned)
-    return cleaned.strip()
+    """Strip external scripts, external stylesheets, and nested frame/object tags.
+
+    Repeats until nothing changes: one pass can be defeated by nesting, e.g.
+    ``<me<meta>ta http-equiv="refresh" ...>`` collapses into a real ``<meta>``.
+    Every pass only removes text, so the loop always ends.
+    """
+    current = html or ""
+    while True:
+        cleaned = _EXTERNAL_SCRIPT_RE.sub("", current)
+        cleaned = _EXTERNAL_STYLE_RE.sub("", cleaned)
+        cleaned = _FORBIDDEN_TAG_RE.sub("", cleaned)
+        if cleaned == current:
+            return cleaned.strip()
+        current = cleaned
 
 
 def build_widget_block(
