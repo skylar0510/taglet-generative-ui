@@ -1,6 +1,10 @@
 import SwiftUI
 import TagletKit
 import WebKit
+#if canImport(UIKit)
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
+#endif
 
 public struct TagletStyle: Sendable {
     public var confirmBackgroundLight: Color
@@ -370,7 +374,11 @@ public struct TagletWidgetView: View {
                     selectedLabel: stateStore?.submittedLabel(widgetID: block.id),
                     bridgeAlias: bridgeAlias
                 )
-                TagletWebView(documentHTML: doc, reloadNonce: reloadNonce) { message in
+                TagletWebView(
+                    documentHTML: doc,
+                    allowedImageSources: allowedImageSources,
+                    reloadNonce: reloadNonce
+                ) { message in
                     handleBridgeMessage(message)
                 }
                 .frame(height: height)
@@ -411,18 +419,90 @@ public struct TagletWidgetView: View {
     }
 }
 
-private final class TagletWebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+/// Compiles and caches the network-blocking `WKContentRuleList` for a set of
+/// allowed image sources. Widgets never load until their rules are installed.
+@MainActor
+private enum TagletContentRules {
+    private static var compiled: [String: WKContentRuleList] = [:]
+    private static var waiters: [String: [(WKContentRuleList?) -> Void]] = [:]
+
+    static func ruleList(allowedImageSources: [String], completion: @escaping (WKContentRuleList?) -> Void) {
+        let json = TagletWidgetPolicy.networkBlockingRules(allowedImageSources: allowedImageSources)
+        let identifier = TagletWidgetPolicy.ruleListIdentifier(for: json)
+        if let rules = compiled[identifier] {
+            completion(rules)
+            return
+        }
+        if waiters[identifier] != nil {
+            waiters[identifier]?.append(completion)
+            return
+        }
+        waiters[identifier] = [completion]
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: identifier,
+            encodedContentRuleList: json
+        ) { rules, _ in
+            Task { @MainActor in
+                if let rules { compiled[identifier] = rules }
+                let pending = waiters.removeValue(forKey: identifier) ?? []
+                pending.forEach { $0(rules) }
+            }
+        }
+    }
+}
+
+private final class TagletWebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
     var onMessage: (TagletBridgeMessage) -> Void
     var lastLoadedKey: String = ""
+    var gestureGate = TagletGestureGate()
+    var isActive = true
+    private var awaitingInitialLoad = true
+    private var installedRulesIdentifier: String?
 
     init(onMessage: @escaping (TagletBridgeMessage) -> Void) {
         self.onMessage = onMessage
     }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if let parsed = TagletBridgeMessage.parse(body: message.body) {
-            onMessage(parsed)
+    func recordUserInteraction() {
+        gestureGate.recordInteraction()
+    }
+
+    /// Installs the network-blocking rules first and only then loads the
+    /// document; if the rules can't be compiled the widget fails closed.
+    @MainActor
+    func load(_ html: String, allowedImageSources: [String], into webView: WKWebView) {
+        TagletContentRules.ruleList(allowedImageSources: allowedImageSources) { [weak self, weak webView] rules in
+            guard let self, let webView, self.isActive else { return }
+            guard let rules else {
+                self.onMessage(.reportError("isolation_unavailable"))
+                return
+            }
+            let controller = webView.configuration.userContentController
+            if self.installedRulesIdentifier != rules.identifier {
+                controller.removeAllContentRuleLists()
+                controller.add(rules)
+                self.installedRulesIdentifier = rules.identifier
+            }
+            self.awaitingInitialLoad = true
+            webView.loadHTMLString(html, baseURL: nil)
         }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard isActive,
+              TagletWidgetPolicy.acceptsMessage(
+                  isMainFrame: message.frameInfo.isMainFrame,
+                  frameURL: message.frameInfo.request.url
+              ),
+              let parsed = TagletBridgeMessage.parse(body: message.body) else {
+            return
+        }
+        // Sending, copying and host actions act for the user: one real tap
+        // within the last 1.5 s authorizes one of them.
+        if TagletWidgetPolicy.requiresUserGesture(parsed), !gestureGate.consume() {
+            return
+        }
+        onMessage(parsed)
     }
 
     func webView(
@@ -430,21 +510,85 @@ private final class TagletWebViewCoordinator: NSObject, WKScriptMessageHandler, 
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        if navigationAction.navigationType == .other {
-            decisionHandler(.allow)
-            return
-        }
-        if let url = navigationAction.request.url, url.scheme == "about" {
-            decisionHandler(.allow)
-            return
-        }
-        decisionHandler(.cancel)
+        let allowed = TagletWidgetPolicy.allowsNavigation(
+            url: navigationAction.request.url,
+            isMainFrame: navigationAction.targetFrame?.isMainFrame == true,
+            isInitialLoad: awaitingInitialLoad
+        )
+        if allowed { awaitingInitialLoad = false }
+        decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        nil
     }
 }
 
+/// Isolated configuration: nothing persists between widgets or launches, and
+/// scripts can't open windows.
+private func makeTagletWebViewConfiguration(coordinator: TagletWebViewCoordinator) -> WKWebViewConfiguration {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.preferences.javaScriptCanOpenWindowsAutomatically = false
+    config.userContentController.add(coordinator, name: "taglet")
+    return config
+}
+
+private func dismantleTagletWebView(_ webView: WKWebView, coordinator: TagletWebViewCoordinator) {
+    coordinator.isActive = false
+    webView.stopLoading()
+    webView.navigationDelegate = nil
+    webView.uiDelegate = nil
+    webView.configuration.userContentController.removeScriptMessageHandler(forName: "taglet")
+    webView.configuration.userContentController.removeAllContentRuleLists()
+}
+
 #if canImport(UIKit)
+/// Records real touches on the web view without interfering with them.
+private final class TagletTouchTracker: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    var onTouch: () -> Void = {}
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        onTouch()
+        state = .possible
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        onTouch()
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        state = .failed
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
 private struct TagletWebView: UIViewRepresentable {
     let documentHTML: String
+    let allowedImageSources: [String]
     let reloadNonce: Int
     let onMessage: (TagletBridgeMessage) -> Void
 
@@ -453,32 +597,52 @@ private struct TagletWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "taglet")
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
+        let coordinator = context.coordinator
+        let webView = WKWebView(frame: .zero, configuration: makeTagletWebViewConfiguration(coordinator: coordinator))
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
+        webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.isScrollEnabled = false
+        let tracker = TagletTouchTracker(target: nil, action: nil)
+        tracker.onTouch = { [weak coordinator] in coordinator?.recordUserInteraction() }
+        webView.addGestureRecognizer(tracker)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onMessage = onMessage
-        let key = "\(reloadNonce)::\(documentHTML)"
+        let key = "\(reloadNonce)::\(allowedImageSources)::\(documentHTML)"
         if context.coordinator.lastLoadedKey != key {
             context.coordinator.lastLoadedKey = key
-            webView.loadHTMLString(documentHTML, baseURL: nil)
+            context.coordinator.load(documentHTML, allowedImageSources: allowedImageSources, into: webView)
         }
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: TagletWebViewCoordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "taglet")
+        dismantleTagletWebView(webView, coordinator: coordinator)
     }
 }
 #elseif canImport(AppKit)
+/// Records real clicks and key presses on the web view.
+private final class TagletMacWebView: WKWebView {
+    var onInteraction: () -> Void = {}
+
+    override func mouseDown(with event: NSEvent) {
+        onInteraction()
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        onInteraction()
+        super.keyDown(with: event)
+    }
+}
+
 private struct TagletWebView: NSViewRepresentable {
     let documentHTML: String
+    let allowedImageSources: [String]
     let reloadNonce: Int
     let onMessage: (TagletBridgeMessage) -> Void
 
@@ -487,25 +651,27 @@ private struct TagletWebView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator, name: "taglet")
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
+        let coordinator = context.coordinator
+        let webView = TagletMacWebView(frame: .zero, configuration: makeTagletWebViewConfiguration(coordinator: coordinator))
+        webView.onInteraction = { [weak coordinator] in coordinator?.recordUserInteraction() }
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
+        webView.allowsLinkPreview = false
         webView.setValue(false, forKey: "drawsBackground")
         return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         context.coordinator.onMessage = onMessage
-        let key = "\(reloadNonce)::\(documentHTML)"
+        let key = "\(reloadNonce)::\(allowedImageSources)::\(documentHTML)"
         if context.coordinator.lastLoadedKey != key {
             context.coordinator.lastLoadedKey = key
-            webView.loadHTMLString(documentHTML, baseURL: nil)
+            context.coordinator.load(documentHTML, allowedImageSources: allowedImageSources, into: webView)
         }
     }
 
     static func dismantleNSView(_ webView: WKWebView, coordinator: TagletWebViewCoordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "taglet")
+        dismantleTagletWebView(webView, coordinator: coordinator)
     }
 }
 #endif
